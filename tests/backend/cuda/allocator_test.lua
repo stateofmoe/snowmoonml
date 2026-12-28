@@ -234,6 +234,29 @@ memory.collect()
 large_bins.empty_cache()
 assert(large_bins.stats().reserved_bytes == 0)
 
+do
+    -- Record large device allocations without committing the corresponding host memory.
+    local pool = make_allocator({ check = api.check, cudart = {
+        cudaMalloc = function(result) return api.cudart.cudaMalloc(result, 1) end,
+        cudaFree = api.cudart.cudaFree,
+        cudaDeviceSynchronize = api.cudart.cudaDeviceSynchronize,
+    } })
+    memory.collect()
+    local pause = collectgarbage("setpause", 10000)
+    local function dropped_block() return tostring(pool.allocate(80 * mib, format)) end
+    local address = dropped_block()
+    local before_sync = synchronizations
+    local reused = pool.allocate(80 * mib, format)
+    collectgarbage("setpause", pause)
+    local stats = pool.stats()
+    assert(tostring(reused) == address and stats.device_allocations == 1 and stats.cache_hits == 1)
+    assert(stats.proactive_collections == 1 and stats.reserved_bytes == 80 * mib)
+    assert(synchronizations == before_sync, "recycling a block must not synchronize the device")
+    reused = nil
+    memory.collect()
+    pool.empty_cache()
+end
+
 local allocations, releases = {}, {}
 local observed = make_allocator(api, {
     allocate = function(bytes, capacity, requested, allocated, reserved)

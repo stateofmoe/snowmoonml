@@ -96,6 +96,12 @@ typedef struct {
     sm_input inputs[%d];
 } sm_fused_pointwise;
 typedef struct {
+    float *parameter;
+    const float *gradient;
+    sm_index count;
+    float rate;
+} sm_sgd;
+typedef struct {
     float *parameter, *first, *second;
     const float *gradient;
     sm_index count;

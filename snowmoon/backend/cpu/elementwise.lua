@@ -1,6 +1,9 @@
 -- SPDX-FileCopyrightText: Copyright (c) 2026 Snowmoon contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+local bit = require("bit")
+local ffi = require("ffi")
+local dtype = require("snowmoon.core.dtype")
 local layout = require("snowmoon.core.layout")
 
 local cpu = {}
@@ -163,7 +166,13 @@ function cpu.add3(output, plan, inputs)
 end
 
 function cpu.copy(destination, source)
+    if source.count == 0 then return end
     local target_data, source_data = destination.buffer.data, source.buffer.data
+    if layout.is_contiguous(destination) then
+        ffi.copy(target_data + destination.offset, source_data + source.offset,
+            source.count * dtype.resolve(source.buffer.dtype).bytes)
+        return
+    end
     for index = 0, source.count - 1 do
         local offset = layout.offset(index, destination.shape, destination.strides, destination.offset)
         target_data[offset] = source_data[source.offset + index]
@@ -171,9 +180,43 @@ function cpu.copy(destination, source)
 end
 
 function cpu.pack(destination, source)
+    if source.count == 0 then return end
+    if layout.is_contiguous(source) then
+        ffi.copy(destination, source.buffer.data + source.offset, source.count * dtype.resolve(source.buffer.dtype).bytes)
+        return
+    end
     for index = 0, source.count - 1 do
         local offset = layout.offset(index, source.shape, source.strides, source.offset)
         destination[index] = source.buffer.data[offset]
+    end
+end
+
+local band, bor, bnot, arshift = bit.band, bit.bor, bit.bnot, bit.arshift
+
+local function negative_number_mask(word, magnitude)
+    -- Interpret the sign only for IEEE-754 values up through infinity. NaNs pass through.
+    return band(arshift(word, 31), arshift(magnitude - 0x7f800001, 31))
+end
+
+function cpu.relu_rows(output, _, inputs)
+    local source = inputs[1]
+    local values = ffi.cast("const uint32_t *", source.buffer.data + source.offset)
+    local destination = ffi.cast("uint32_t *", output.buffer.data)
+    for i = 0, source.count - 1 do
+        local word = values[i]
+        destination[i] = band(word, bnot(negative_number_mask(word, band(word, 0x7fffffff))))
+    end
+end
+
+function cpu.relu_rows_backward(output, input, gradient)
+    local values = ffi.cast("const uint32_t *", input.buffer.data + input.offset)
+    local upstream = ffi.cast("const uint32_t *", gradient.buffer.data + gradient.offset)
+    local destination = ffi.cast("uint32_t *", output.buffer.data)
+    for i = 0, input.count - 1 do
+        local word = values[i]
+        local magnitude = band(word, 0x7fffffff)
+        local inactive = bor(negative_number_mask(word, magnitude), arshift(magnitude - 1, 31))
+        destination[i] = band(upstream[i], bnot(inactive))
     end
 end
 

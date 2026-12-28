@@ -6,6 +6,7 @@ local memory = require("snowmoon.core.memory")
 local stream = require("snowmoon.backend.cuda.stream")
 
 local sample_interval = 256 * 1024 * 1024
+local collection_growth = 128 * 1024 * 1024
 
 return function(api, observer)
     local bins = {}
@@ -13,6 +14,7 @@ return function(api, observer)
     local allocated, reserved, peak, peak_reserved, retries = 0, 0, 0, 0, 0
     local requested, peak_requested = 0, 0
     local limit = math.huge
+    local collection_limit = collection_growth
     local sampled_free, sampled_reserved
     local cache_hits, allocations, releases, released_bytes = 0, 0, 0, 0
     local proactive_collections, pressure_collections, limit_rejections = 0, 0, 0
@@ -157,10 +159,14 @@ return function(api, observer)
     local function allocate_fresh(result, bin, capacity)
         if capacity > limit then reject_limit(capacity) end
         local shortage = math.max(reserved + capacity - limit, capacity - estimated_free())
-        local collected = shortage > 0
+        -- Device allocations are invisible to LuaJIT. Give dead tensors a
+        -- chance to refill the bin before growing the pool.
+        local collected = shortage > 0 or (allocated + capacity > collection_limit and collectgarbage("isrunning"))
         if collected then
             proactive_collections = proactive_collections + 1
             memory.collect()
+            local live = allocated + capacity
+            collection_limit = live + math.max(collection_growth, live / 4)
             if multistream then poll() end
             local raw = take_cached(bin)
             if raw ~= nil then return raw end
@@ -229,6 +235,9 @@ return function(api, observer)
             bin.live_blocks = bin.live_blocks - 1
             allocated = allocated - capacity
             requested = requested - bytes
+            if collection_limit > 2 * collection_growth and allocated < collection_limit / 2 then
+                collection_limit = allocated + math.max(collection_growth, allocated / 4)
+            end
             if observer then observer.release(origin, bytes, capacity) end
         end)
     end

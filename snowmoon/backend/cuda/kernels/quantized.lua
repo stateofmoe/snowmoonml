@@ -54,6 +54,13 @@ extern "C" __global__ void sm_unscale_grad_kernel(const __grid_constant__ sm_gra
     if (__syncthreads_or(invalid) && threadIdx.x == 0) atomicExch(args.invalid, 1);
 }
 
+extern "C" __global__ void sm_sgd_kernel(sm_sgd args)
+{
+    SM_GRID_LOOP(i, args.count) {
+        args.parameter[i] = __fsub_rn(args.parameter[i], __fmul_rn(args.rate, args.gradient[i]));
+    }
+}
+
 extern "C" __global__ void sm_adamw_kernel(sm_adamw args)
 {
     SM_GRID_LOOP(i, args.count) {

@@ -8,6 +8,12 @@ local dtype = require("snowmoon.core.dtype")
 local storage = {}
 local cpu_stats = { allocated_bytes = 0, peak_allocated_bytes = 0, allocations = 0,
     live_allocations = 0, frees = 0 }
+local cpu_gc_min_growth = 48 * 1024 * 1024
+local cpu_gc_limit = cpu_gc_min_growth
+
+local function cpu_gc_budget(live_bytes)
+    return live_bytes + math.max(cpu_gc_min_growth, live_bytes / 4)
+end
 
 -- Construction writes may use the host mapping before a buffer has been submitted.
 local function host_visible(buffer)
@@ -15,10 +21,15 @@ local function host_visible(buffer)
 end
 
 function storage.new(count, dtype, device)
+    local bytes = device == "cpu" and count * dtype.bytes or 0
+    -- malloc-backed tensor bytes are outside LuaJIT's GC accounting.
+    if bytes > 0 and cpu_stats.allocated_bytes + bytes > cpu_gc_limit and collectgarbage("isrunning") then
+        memory.collect()
+        cpu_gc_limit = cpu_gc_budget(cpu_stats.allocated_bytes + bytes)
+    end
     local data, native = memory.allocate(count, dtype, device)
     local buffer = { data = data, native = native, dtype = dtype.name, device = device, version = 0 }
     if device == "cpu" and count > 0 then
-        local bytes = count * dtype.bytes
         cpu_stats.allocated_bytes = cpu_stats.allocated_bytes + bytes
         if cpu_stats.allocated_bytes > cpu_stats.peak_allocated_bytes then
             cpu_stats.peak_allocated_bytes = cpu_stats.allocated_bytes
@@ -28,6 +39,10 @@ function storage.new(count, dtype, device)
         local tracked = bytes
         buffer.tracker = ffi.gc(ffi.new("char[1]"), function()
             cpu_stats.allocated_bytes = cpu_stats.allocated_bytes - tracked
+            -- Let the budget shrink when a large live set has been released.
+            if cpu_stats.allocated_bytes < cpu_gc_limit / 2 and cpu_gc_limit > 2 * cpu_gc_min_growth then
+                cpu_gc_limit = cpu_gc_budget(cpu_stats.allocated_bytes)
+            end
             cpu_stats.live_allocations = cpu_stats.live_allocations - 1
             cpu_stats.frees = cpu_stats.frees + 1
         end)

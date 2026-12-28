@@ -4,6 +4,7 @@
 local capture = require("snowmoon.core.capture")
 local cuda = require("snowmoon.backend.cuda.elementwise")
 local cpu = require("snowmoon.backend.cpu.activations_bf16")
+local elementwise = require("snowmoon.backend.cpu.elementwise")
 local layout = require("snowmoon.core.layout")
 local precision = require("snowmoon.core.precision")
 local registry = require("snowmoon.ops.registry")
@@ -48,6 +49,31 @@ registry.define{
     jvp = false,
 }
 
+local function relu_gradient(input, gradient)
+    return op("where", op("le", input, 0), 0, gradient)
+end
+
+registry.define{
+    name = "relu_rows", arity = 1, internal = true,
+    shape = function(inputs) return { shape = inputs[1].shape, kind = 1, alpha = 0 } end,
+    forward = { cpu = elementwise.relu_rows, cuda = cuda.fused_activation_forward },
+    save_inputs = { 1 },
+    backward = function(gradient, node)
+        local input = tensor.state(node.arguments[1])
+        local device = input.buffer.device
+        if not layout.is_contiguous(tensor.state(gradient)) then gradient = gradient:to(device) end
+        local result = tensor.empty(input.shape, device, "float32")
+        if device == "cpu" then
+            elementwise.relu_rows_backward(tensor.state(result), input, tensor.state(gradient))
+        else
+            cuda.fused_activation_backward(tensor.state(result), node.plan, input, tensor.state(gradient))
+        end
+        return result
+    end,
+    higher_order = function(gradient, node) return relu_gradient(node.arguments[1], gradient) end,
+    jvp = function(tangents, _, _, input) return relu_gradient(input, tangents[1]) end,
+}
+
 registry.define{
     name = "activation_cuda_rows", arity = 1, parameters = 2, internal = true,
     mixed_dtypes = true, bfloat16 = true,
@@ -75,13 +101,20 @@ registry.define{
 
 local function native(input, kind, alpha)
     local state = tensor.state(input)
-    if state and state.buffer.dtype == "bfloat16" and state.count > 0
+    if state and state.count > 0
         and layout.is_contiguous(state) and not capture.current() and not replay.current()
         and not registry.higher_order() and not registry.forward_active() then
-        if state.buffer.device == "cuda" and precision.get("activations") == "bfloat16" then
-            return op("activation_cuda_rows", input, kind, alpha or 0)
-        elseif state.buffer.device == "cpu" then
-            return op("activation_cpu_rows", input, kind, alpha or 0)
+        local device, format = state.buffer.device, state.buffer.dtype
+        if format == "bfloat16" then
+            if device == "cuda" and precision.get("activations") == "bfloat16" then
+                return op("activation_cuda_rows", input, kind, alpha or 0)
+            elseif device == "cpu" then
+                return op("activation_cpu_rows", input, kind, alpha or 0)
+            end
+        elseif kind == 1 and format == "float32" then
+            if device == "cpu" or (device == "cuda" and precision.get("activations") == "float32") then
+                return op("relu_rows", input)
+            end
         end
     end
 end

@@ -91,7 +91,7 @@ local function row_losses(logits, targets, scores, labels)
     local fused = (scores.buffer.dtype == "float32" or scores.buffer.dtype == "bfloat16")
         and not capture.current() and not registry.higher_order()
         and layout.is_contiguous(scores) and layout.is_contiguous(labels)
-        and ((classes >= min_cpu_fused_classes and scores.buffer.device == "cpu")
+        and ((scores.buffer.device == "cpu" and (scores.buffer.dtype == "float32" or classes >= min_cpu_fused_classes))
             or (scores.buffer.device == "cuda" and classes <= max_fused_classes))
     if fused then return op("cross_entropy_rows", logits, targets) end
     local shifted = logits - logits:max(2, true)

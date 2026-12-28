@@ -3472,11 +3472,11 @@ causal-LM loss and selected tied-embedding/attention/MLP/norm gradients against
 then applies an AdamW step, saves/restores the model+optimizer through
 `sm.checkpoint`, and verifies tied weights and logits remain identical.
 
-CPU dense matmul without OpenBLAS processes eight output rows per block for
-non-narrow dtypes, with four-row and scalar tails, reusing each right-hand
-value across the accumulators while keeping every output's multiply/add order
-unchanged; results match the unblocked path bitwise and narrow dtypes keep the
-rounded scalar kernel.
+On macOS, CPU matmul uses Apple Accelerate for compatible FP32 and FP64
+layouts. Setting `SNOWMOON_OPENBLAS` selects the specified 32-bit-integer
+OpenBLAS library instead. CPU matmul falls back to a blocked implementation
+for other layouts. Narrow dtypes use the rounded scalar kernel. BLAS libraries
+can round results differently from the fallback implementation.
 
 CPU `where` uses a row-wise mask fast path when one branch is a contiguous
 tensor and the other is a scalar, including masks broadcast over leading
@@ -3762,8 +3762,9 @@ evaluation logits plus the `.json` metadata sidecar required by CPU/GPU replay.
 `make kws` is the checkout shortcut and accepts the existing `KWS_DEVICE`,
 `KWS_STEPS`, and `KWS_EVAL` overrides.
 
-On CPU, set `SNOWMOON_OPENBLAS` to the path of a shared OpenBLAS library
-with 32-bit BLAS integers to accelerate dense matrix products. The Modal
+On macOS, compatible CPU matrix products use Apple Accelerate automatically.
+Set `SNOWMOON_OPENBLAS` to the path of a shared OpenBLAS library with
+32-bit BLAS integers to select that library on macOS or Linux. The Modal
 launcher accepts `--plan-kws`, `--prepare-kws`, and `--run-kws`. The
 90-second GPU pilot runs the CUDA tests and a short validation run after
 CPU feature preparation finishes. Reuse the image ID printed by

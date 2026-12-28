@@ -145,7 +145,7 @@ function backward.publish(graph, accumulated)
                 updates[value] = previous + gradient
             else
                 -- Each leaf owns its gradient even when several edges share the seed.
-                updates[value] = gradient * 1
+                updates[value] = gradient:to(gradient:device())
             end
         end
     end

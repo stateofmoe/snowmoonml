@@ -4,6 +4,13 @@
 local layout = require("snowmoon.core.layout")
 local dtype = require("snowmoon.core.dtype")
 local openblas = require("snowmoon.backend.cpu.openblas")
+local blas_matmul = openblas and openblas.matmul
+if not blas_matmul then
+    local accelerate = require("snowmoon.backend.cpu.accelerate")
+    if accelerate then
+        blas_matmul = require("snowmoon.backend.cpu.cblas_matmul")(accelerate)
+    end
+end
 
 local function dot_floating(a, b, row, column, inner, left_stride, right_stride)
     local value = 0
@@ -30,7 +37,7 @@ return function(output, plan, inputs)
     end
     local left, right = inputs[1], inputs[2]
     local narrow = dtype.is_narrow_float(left.buffer.dtype)
-    if not narrow and openblas and openblas.matmul(output, plan, left, right) then
+    if not narrow and blas_matmul and blas_matmul(output, plan, left, right) then
         return
     end
     local dot = narrow and dot_narrow or dot_floating

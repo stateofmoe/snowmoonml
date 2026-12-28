@@ -35,3 +35,39 @@ check.fails("scope error", function()
     end)
 end)
 assert(allocator.stats().allocated_bytes == 256)
+
+local scratch_count = 96
+local function allocate_scratch()
+    for _ = 1, scratch_count do sm.zeros({ 256 * 1024 }, { dtype = "float32" }) end
+end
+
+local mib = 1024 * 1024
+local pause = collectgarbage("setpause", 10000)
+local view = sm.memory.scope(function()
+    return sm.tensor({ 1, 2, 3, 4 }, { 2, 2 }):transpose(1, 2)
+end)
+sm.memory.scope(function()
+    local large = sm.zeros({ 16 * 1024 * 1024 }, { dtype = "float32" })
+    assert(large:numel() == 16 * 1024 * 1024)
+end)
+local before_pressure = sm.memory.stats("cpu")
+sm.memory.reset_peak("cpu")
+allocate_scratch()
+local pressure = sm.memory.stats("cpu")
+assert(pressure.frees > before_pressure.frees
+    and pressure.peak_allocated_bytes - before_pressure.allocated_bytes < 72 * mib,
+    "unreachable CPU tensor storage exceeded the collection budget")
+check.tensor(view, { 2, 2 }, { 1, 3, 2, 4 })
+
+sm.memory.scope(function() end)
+local baseline = sm.memory.stats("cpu").allocated_bytes
+collectgarbage("stop")
+allocate_scratch()
+local stopped = sm.memory.stats("cpu").allocated_bytes
+assert(not collectgarbage("isrunning"), "CPU allocation restarted a stopped collector")
+collectgarbage("restart")
+local next_tensor = sm.zeros({ 256 * 1024 }, { dtype = "float32" })
+assert(next_tensor:numel() == 256 * 1024 and sm.memory.stats("cpu").allocated_bytes < stopped,
+    "CPU allocation did not reclaim storage after collection restarted")
+collectgarbage("setpause", pause)
+assert(stopped == baseline + scratch_count * mib, "CPU allocation triggered collection while stopped")
